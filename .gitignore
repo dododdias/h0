@@ -1,7 +1,10 @@
 .venv/
+.claude/
 __pycache__/
 *.pyc
 .env
+.env.*
+**/.env
 **/data/*.json
 **/data/*.sqlite
 .DS_Store

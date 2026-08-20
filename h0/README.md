@@ -1,26 +1,34 @@
 # h0
 
-Pipeline para testar se pesquisa de qualidade no Reddit prediz retorno de acoes.
+Pipeline para testar se linguagem de fundamentos vs. linguagem promocional
+prediz retorno de acoes. Comecou testando pesquisa amadora do Reddit;
+pivotou para filings da SEC (EDGAR) depois que o acesso a API do Reddit foi
+negado permanentemente (ago/2026) - ver CLAUDE.md secoes 1 e 7 para o
+historico completo do pivo.
 
 **Isto nao e um bot de sinais.** E um instrumento de medicao. A ordem correta e:
 backtest primeiro, dashboard depois - e so se o backtest mostrar alguma coisa.
 
-## Estado atual (etapa 1 de 4)
+## Estado atual
 
 | Modulo | Status | O que faz |
 |---|---|---|
 | `universe.py` | pronto | 7.194 simbolos NASDAQ/NYSE/AMEX com market cap e setor |
 | `extract.py` | pronto | extrai tickers, valida contra universo real, filtra falsos positivos |
-| `score.py` | pronto | classifica post: fundamentos vs pressao de preco vs esforco |
-| ingestao Reddit | pendente | etapa 2 |
-| dados de preco | pendente | etapa 3 |
-| backtest | pendente | etapa 4 |
+| `score.py` | pronto | classifica texto: fundamentos vs pressao de preco vs esforco |
+| `prices.py` | pronto | preco de entrada + retorno forward 30/90/180d vs SPY, cache sqlite |
+| `registry.py` | pronto | existencia/deslistagem (Alpha Vantage) + CIK e filings (SEC EDGAR) - opcional |
+| ingestao Reddit | **rejeitada permanentemente** | nao reenviar - ver CLAUDE.md secao 7 |
+| ingestao EDGAR (`edgar.py`) | pendente | etapa 4 - pesquisar lexico Loughran-McDonald antes de escrever |
+| backtest | pendente | etapa 4, com metodologia de limites (bounds) obrigatoria |
 
 ## Rodando
 
 ```bash
+pip install -r requirements.txt
 ./scripts/fetch_universe.sh    # atualiza simbolos (rodar mensalmente)
-python3 -m h0.demo    # roda os testes de sanidade
+python3 -m h0.demo             # testes de sanidade do classificador
+python3 -m h0.demo_prices      # testes de sanidade do modulo de precos
 ```
 
 ## Decisoes de design e o porque
@@ -50,34 +58,67 @@ Sentimento e onde projetos desse tipo desperdicam semanas.
 **Piso de densidade (80 palavras).** Sem ele, um post de 10 palavras com 1
 acerto marca densidade maior que uma DD de 1000 palavras com 50 acertos.
 
+**Preco ajustado com auto_adjust=True, cache com TTL curto.** O fechamento
+ajustado (splits + dividendos) e recalculado retroativamente toda vez que uma
+nova acao corporativa acontece - um split hoje reescreve o preco ajustado de
+anos atras. O cache sqlite (`data/prices_cache.sqlite`, fora do git) tem TTL
+de 7 dias por causa disso. Ver `prices.py` para o detalhe.
+
+**Deslistagem nunca vira NaN silencioso.** Se um sinal tem preco de entrada
+mas o horizonte de saida nao tem preco nenhum e ja deveria ter acontecido, o
+retorno e forcado a -100% (`Status.DELISTED`), nao descartado - descartar
+infla o resultado por survivorship bias. Limitacao real descoberta testando:
+o yfinance tende a purgar o historico inteiro de simbolos realmente falidos
+(testado com SIVB, FRC, NKLA e outros - todos zero linhas mesmo em periodos
+em que estavam sendo negociados), entao a falencia real geralmente aparece
+como `NO_DATA` na entrada, nao como `DELISTED`. Ver `prices.py` item 3.
+
+**Tres status de "sem preco", nao dois.** `NO_DATA` (nenhuma fonte confirma
+existencia - descarta sempre), `DELISTED` (deslistagem confirmada via Alpha
+Vantage - forca -100%), `UNRECOVERABLE` (EDGAR confirma existencia mas nao
+morte - retorno fica `None` de proposito, nao -100%; forcar seria viesar na
+direcao oposta - "morte fantasma" de empresas que podem estar vivas ate
+hoje). Testado contra os 14 casos do item 3: Alpha Vantage achou 3 (NKLA,
+GOEV, LOTZ), nao achou 11 - entre eles SIVB, FRC e BBBY, que motivaram a
+mudanca. **E uma melhoria de cobertura parcial (~21%), nao uma correcao do
+problema.** Ambas as fontes sao opcionais: sem `ALPHAVANTAGE_API_KEY`/
+`H0_SEC_CONTACT` no ambiente, o modulo cai de volta no comportamento antigo
+sem erro. `resolve_cik()` tambem da o CIK atual via SEC EDGAR - snapshot de
+hoje, nao historico (nao resolve reuso de ticker tipo BBBY sozinho).
+
 ## Proximas etapas
 
-**Etapa 2 - ingestao.** OAuth Reddit (free tier: 100 QPM, nao-comercial, exige
-aprovacao sob a Responsible Builder Policy de jun/2026). Subs em ordem de peso:
-r/SecurityAnalysis, r/ValueInvesting, r/investing, r/stocks. **r/wallstreetbets
-entra como feature negativa, nao positiva.**
+**Etapa 2 - ingestao do Reddit: rejeitada permanentemente (ago/2026).** Pedido
+negado pela Reddit Data Team, rejeicao generica. **Nao reenviar** - a politica
+proibe multiplos pedidos pro mesmo caso de uso. Caminho morto.
 
-**Etapa 3 - precos.** Para cada sinal: preco na data do post, e retorno forward
-em 30/90/180 dias. Benchmark contra SPY no mesmo periodo (retorno absoluto sem
-benchmark nao diz nada num bull market).
-
-**Etapa 4 - backtest em arquivo historico.** Nao esperar 6 meses coletando.
-Existem arquivos torrent de comentarios do Reddit cobrindo 2012+. Rodar o
-classificador sobre 2015-2023 e medir alfa.
+**Etapa 4 - backtest via SEC EDGAR** (plano substituido, nao mais sobre o
+Reddit). Com a etapa 2 morta, o plano vira: testar se linguagem de
+fundamentos vs. promocional nos **proprios filings da empresa** (10-K, 10-Q,
+8-K) prediz retorno - uma linha de pesquisa estabelecida (lexico
+Loughran-McDonald). `score.py`/`prices.py`/`registry.py` continuam validos;
+falta um `edgar.py` de ingestao - **pesquisar o lexico Loughran-McDonald e a
+API do EDGAR antes de escrever esse modulo**. Ver CLAUDE.md secao 7 para o
+detalhe completo, incluindo a metodologia de limites (bounds) obrigatoria:
+o backtest tem que reportar o resultado sob o limite otimista (descarta
+NO_DATA/DELISTED/UNRECOVERABLE) e o pessimista (DELISTED/UNRECOVERABLE como
+-100%) - se o alfa so aparece no otimista, e artefato de sobrevivencia, nao
+sinal real. Critério fixado antes de rodar: se mais de 5% dos sinais cair em
+NO_DATA+DELISTED+UNRECOVERABLE, o backtest nao conclui nada.
 
 ### Filtros que faltam implementar
 
 - excluir ticker que ja subiu >30% nos ultimos 90 dias (chegou tarde por definicao)
 - priorizar market cap < $10B (`Security.is_small_cap` ja existe)
-- deteccao de primeira mencao (exige o banco historico da etapa 2)
-- reputacao de autor por track record (exige 12 meses de dados)
+- deteccao de primeira mencao (exige banco historico de filings por empresa)
 
 ## Criterio de abandono
 
-Se o backtest da etapa 4 mostrar alfa nulo ou negativo ajustado a risco, o
-projeto esta respondido: o sinal nao existe de forma explotavel. Isso e um
-resultado valido, nao um fracasso - e o resultado mais provavel, dado que o
-ETF BUZZ, que rastreia percepcao bullish em redes sociais, rendeu -3,58% entre
-abr/2021 e mar/2024 contra +11,58% do VOO.
+Se o backtest da etapa 4 mostrar alfa nulo ou negativo ajustado a risco (ou
+so aparecer no limite otimista - ver acima), o projeto esta respondido: o
+sinal nao existe de forma explotavel. Isso e um resultado valido, nao um
+fracasso - e o resultado mais provavel, dado que o ETF BUZZ, que rastreia
+percepcao bullish em redes sociais, rendeu -3,58% entre abr/2021 e mar/2024
+contra +11,58% do VOO.
 
 Nada aqui e recomendacao de investimento.
