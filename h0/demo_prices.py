@@ -27,6 +27,7 @@ Casos cobertos:
 Rodar: python3 -m h0.demo_prices
 """
 
+import tempfile
 from datetime import date, timedelta
 from unittest.mock import patch
 
@@ -34,6 +35,14 @@ import pandas as pd
 
 from h0 import prices, registry
 from h0.prices import Status, get_signal_prices
+
+# Os testes que simulam a Alpha Vantage/SEC precisam gravar em algum sqlite
+# (registry._conn() sempre grava, mesmo com requests mockado) - MAS NAO no
+# cache real (h0/data/registry_cache.sqlite). Sem isso, o dataset fake (so
+# NVDA/NKLA/GHOSTCO) fica marcado "fresco" por ate 30 dias no arquivo real,
+# e resolve_cik("AAPL") comeca a devolver None em qualquer script rodado
+# logo depois - achado rodando isto em sequencia com demo_edgar.py.
+_TEST_REGISTRY_DB = tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False).name
 
 
 def _print(label: str, sp) -> None:
@@ -213,7 +222,8 @@ def case_registry_promotes_real_delisting():
     registry.invalidate()
     prices.invalidate("NKLA")
     with patch.dict("os.environ", {"ALPHAVANTAGE_API_KEY": "test", "H0_SEC_CONTACT": "test@example.com"}):
-        with patch.object(registry, "requests") as mock_requests:
+        with patch.object(registry, "requests") as mock_requests, \
+             patch.object(registry, "DB_PATH", _TEST_REGISTRY_DB):
             mock_requests.get.side_effect = _fake_registry_get
             sp = get_signal_prices("NKLA", date(2024, 1, 15), horizons=(30,))
     _print("registry promove caso real: NKLA", sp)
@@ -232,7 +242,8 @@ def case_registry_still_misses_sivb():
     registry.invalidate()
     prices.invalidate("SIVB")
     with patch.dict("os.environ", {"ALPHAVANTAGE_API_KEY": "test", "H0_SEC_CONTACT": "test@example.com"}):
-        with patch.object(registry, "requests") as mock_requests:
+        with patch.object(registry, "requests") as mock_requests, \
+             patch.object(registry, "DB_PATH", _TEST_REGISTRY_DB):
             mock_requests.get.side_effect = _fake_registry_get
             sp = get_signal_prices("SIVB", date(2023, 1, 15), horizons=(30,))
     _print("registry NAO cobre SIVB mesmo ativo", sp)
@@ -256,6 +267,7 @@ def case_registry_confirms_existence_only():
     prices.invalidate("GHOSTCO")
     with patch.dict("os.environ", {"ALPHAVANTAGE_API_KEY": "test", "H0_SEC_CONTACT": "test@example.com"}):
         with patch.object(registry, "requests") as mock_requests, \
+             patch.object(registry, "DB_PATH", _TEST_REGISTRY_DB), \
              patch.object(prices, "_download", side_effect=fake_download):
             mock_requests.get.side_effect = _fake_registry_get
             sp = get_signal_prices("GHOSTCO", date(2020, 1, 15), horizons=(30,))

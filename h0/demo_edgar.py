@@ -9,16 +9,25 @@ pulados, nao falham.
 
 Casos cobertos:
   1. taxa de extracao do Item 7 medida contra 10 filings REAIS - nao
-     presumida. Resultado na primeira rodada (2026-08-20): 5/10. Ver
-     h0/edgar.py pro detalhe de cada falha (sao 3 padroes de formatacao
-     diferentes, nao um bug so).
+     presumida. Rodada 1 (heuristico "titulo tem que estar na mesma linha
+     do cabecalho"): 5/10. Depois de corrigir pra aceitar titulo na
+     proxima linha e usar "o que vem depois" como sinal de indice-vs-real
+     (ver edgar.py): **9/10** (2026-08-20). Unica falha: JPM, estrutural
+     (MD&A incorporada por referencia, convencao do setor financeiro).
   2. armadilha do look-ahead bias, com um filing real: o 10-K da Apple pro
      ano fiscal 2023 tem report_date=2023-09-30 mas so foi aceito em
      2023-11-02 - mais de um mes de diferenca.
   3. carregador do lexico LM contra um CSV sintetico (nao o arquivo real -
      ver licenca em lexicon_lm.py) e score_filing() ponta a ponta.
-  4. build_universe() - sanidade + o aviso de que nao e composicao
-     historica do S&P 500.
+  4. build_universe() - Finance excluido por padrao (motivo medido, ver
+     edgar.py), e o aviso de que nao e composicao historica do S&P 500.
+  5. is_probable_foreign_filer() contra um caso real (TSM, que reporta
+     20-F/6-K, nunca 10-K) - elegibilidade, nao falha de extracao.
+
+A tabela completa por setor (64 empresas, 11 setores) que fundamenta a
+exclusao de Finance e o piso de 85% esta em CLAUDE.md secao 11 - grande
+demais (e demorada demais, ~50s de rede) pra rodar em todo `demo_edgar.py`;
+fica documentada, nao re-executada a cada chamada.
 
 Rodar: python3 -m h0.demo_edgar
 """
@@ -45,7 +54,7 @@ def case_extraction_rate():
     for sym in SAMPLE_10K:
         filings = edgar.list_10k_filings(sym)
         if not filings:
-            print(f"  {sym:6} SEM FILINGS (ver edgar.py - CIK atual pode ser holdco novo sem 10-K ainda, caso real: XOM)")
+            print(f"  {sym:6} SEM FILINGS (ver is_probable_foreign_filer - caso real: TSM)")
             continue
         f = filings[-1]
         html = edgar.fetch_document(f)
@@ -66,9 +75,9 @@ def case_extraction_rate():
         "  Isto e a metrica de qualidade que CLAUDE.md secao 11 pede pra "
         "reportar - nao presuma que melhorou sem rodar de novo."
     )
-    # Documenta o piso, nao um numero exato (a SEC pode mudar formatacao de
-    # filer pra filer entre corridas, e novos filings caem na amostra).
-    assert rate >= 0.3, f"taxa caiu abaixo do piso conhecido (30%): {rate:.0%}"
+    # JPM (bancos, estrutural) e a unica falha esperada nesta amostra -
+    # piso de 80% deixa margem sem mascarar uma regressao de verdade.
+    assert rate >= 0.8, f"taxa caiu abaixo do piso medido pos-fix (80%): {rate:.0%}"
 
 
 def case_lookahead_trap():
@@ -133,14 +142,36 @@ def case_lm_lexicon_and_score():
 
 def case_build_universe():
     print("=" * 78)
-    print("[build_universe] proxy por market cap, nao composicao historica do S&P 500")
-    top = edgar.build_universe(n=10)
-    assert len(top) == 10
-    for s in top:
-        print(f"  {s.symbol:6} ${s.market_cap/1e9:>8.1f}B  {s.name[:40]}")
+    print("[build_universe] Finance excluido por padrao, nao e composicao historica do S&P 500")
+    top = edgar.build_universe(n=50)
+    assert "Finance" not in {s.sector for s in top}, "Finance deveria estar excluido por padrao (ver EXCLUDED_SECTORS)"
+    for s in top[:10]:
+        print(f"  {s.symbol:6} ${s.market_cap/1e9:>8.1f}B  {s.sector:<24} {s.name[:30]}")
     caps = [s.market_cap for s in top]
     assert caps == sorted(caps, reverse=True), "deveria vir ordenado por market cap decrescente"
-    print("  OK: ordenado por market cap. Lembrete: isto NAO e composicao do S&P 500 num ponto no tempo (ver edgar.py).")
+
+    # exclude_sectors=frozenset() liga o setor de volta - usado quando se
+    # quer MEDIR um setor excluido, nao pra rodar o backtest normal.
+    with_finance = edgar.build_universe(n=50, exclude_sectors=frozenset())
+    assert "Finance" in {s.sector for s in with_finance}
+    print("  OK: Finance excluido por padrao, mas disponivel via exclude_sectors=frozenset() pra remedir.")
+    print("  Lembrete: isto NAO e composicao do S&P 500 num ponto no tempo (ver edgar.py).")
+
+
+def case_foreign_filer():
+    if not os.environ.get(registry.SEC_CONTACT_ENV):
+        print("=" * 78)
+        print("[emissor estrangeiro] PULADO - H0_SEC_CONTACT nao configurada")
+        return
+
+    print("=" * 78)
+    print("[emissor estrangeiro] TSM (Taiwan Semiconductor) - reporta 20-F/6-K, nunca 10-K")
+    assert edgar.is_probable_foreign_filer("TSM"), "TSM deveria ser detectado como emissor estrangeiro"
+    assert not edgar.is_probable_foreign_filer("AAPL"), "AAPL nao deveria ser marcado como estrangeiro"
+    print(
+        "  OK: TSM detectado como fora de escopo por elegibilidade (20-F), "
+        "nao contabilizado como falha de extracao."
+    )
 
 
 def main() -> None:
@@ -148,6 +179,7 @@ def main() -> None:
     case_lookahead_trap()
     case_lm_lexicon_and_score()
     case_build_universe()
+    case_foreign_filer()
     print("=" * 78)
     print("Todos os casos rodaram.")
 

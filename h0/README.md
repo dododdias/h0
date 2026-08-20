@@ -88,16 +88,36 @@ problema.** Ambas as fontes sao opcionais: sem `ALPHAVANTAGE_API_KEY`/
 sem erro. `resolve_cik()` tambem da o CIK atual via SEC EDGAR - snapshot de
 hoje, nao historico (nao resolve reuso de ticker tipo BBBY sozinho).
 
-**Extracao do Item 7 (MD&A) e heuristica, taxa medida contra dado real, nao
-presumida.** `demo_edgar.py` roda contra 10 10-Ks reais (bate em rede) e
-mede: **5/10 (2026-08-20)** - AAPL, MSFT, KO, JNJ, HD funcionaram; JPM
-(MD&A incorporada por referencia, nao inline), WMT e GOOGL (formatacao de
-cabecalho sem titulo na mesma linha) falharam. Tres padroes de formatacao
-diferentes, nao um bug so - ver `edgar.py`. Achado lateral: `XOM` nao
-retornou nenhum 10-K porque o CIK atual do ticker e uma holding nova (a
-Exxon fez reorganizacao societaria recente), e o historico de decadas fica
-sob o CIK antigo - mesmo limite de "CIK e snapshot de hoje" que ja afeta
-BBBY, agora manifestado tambem na ingestao, nao so no preco.
+**Extracao do Item 7 (MD&A) e heuristica - 50% inicial era bloqueador, nao
+detalhe de qualidade.** `demo_edgar.py` mediu 5/10 numa primeira rodada; a
+causa era `BeautifulSoup.get_text("\n")` quebrando cabecalho e titulo em
+linhas separadas por tags inline, nao variacao de conteudo. Corrigido
+(o sinal certo pra distinguir indice de cabecalho real e o que vem DEPOIS
+do titulo, nao se o titulo esta na mesma linha) - **9/10 na rodada
+seguinte**, unica falha JPM (estrutural, ver abaixo).
+
+**Taxa medida POR SETOR (64 empresas, 11 setores), nao agregada** - taxa
+global esconde exatamente o padrao que importa (podia ser 95% em tech e 5%
+em bancos). `Finance` mediu 50% com causa estrutural clara - MD&A
+incorporada por referencia e convencao do setor bancario inteiro, mesmo
+motivo do JPM - e fica **excluido do universo por padrao**
+(`edgar.EXCLUDED_SECTORS`, `build_universe(exclude_sectors=frozenset())`
+liga de volta). Technology/Industrials/Utilities/Consumer Staples ficaram
+em 100%; Real Estate e Energy tem amostra pequena demais (N=2/N=3) pra
+decidir - nao decida sem remedir. Tabela completa em CLAUDE.md secao 4.
+
+Achado lateral que a rodada por setor revelou: boa parte dos "sem filings"
+originais eram **emissores privados estrangeiros** (TSM, HSBC, Shell, etc. -
+reportam 20-F/6-K, nunca 10-K) - elegibilidade de escopo, nao falha de
+extracao. `edgar.is_probable_foreign_filer()` detecta isso.
+
+**XOM continua sem resolver (nao e falha de extracao, e falha de
+identidade)**: o CIK atual do ticker e uma holding nova (reorganizacao
+societaria recente), e o historico de decadas fica sob o CIK antigo - mesmo
+limite de "CIK e snapshot de hoje" que ja afeta BBBY, so que aqui apaga
+historico inteiro em vez de so confundir atribuicao pontual. A correcao
+estrutural (universo chaveado por CIK, nao por ticker) ainda nao foi
+implementada - ver CLAUDE.md secao 4.
 
 **Loughran-McDonald nao substitui `score.py` diretamente.** LM e lexico de
 *sentimento*; `score.py` mede fundamentos vs. pressao de preco, eixo que nao

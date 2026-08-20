@@ -143,17 +143,78 @@ erro): `ALPHAVANTAGE_API_KEY` (registro de deslistagens), `H0_SEC_CONTACT`
 `H0_LM_DICTIONARY_PATH` (caminho local do CSV Loughran-McDonald — sem isso
 `score_filing()` não tem eixo de vagueza; ver seção 11).
 
-**Taxa de extração do Item 7, medida contra 10 10-Ks reais (`demo_edgar.py`,
-2026-08-20): 5/10 (50%).** AAPL, MSFT, KO, JNJ, HD funcionaram; JPM, WMT,
-GOOGL, AMZN, PG falharam — três padrões de formatação distintos, não um bug
-só (detalhe em `edgar.py`). Achado lateral relevante: `XOM` não retornou
-nenhum 10-K via `resolve_cik()` — o CIK atual do ticker é uma holding nova
-(reorganização societária recente, forma `8-K12B`), e o histórico de 10-K de
-décadas está sob o CIK antigo da Exxon Mobil Corp. **É outra manifestação
-real do mesmo limite já documentado pra BBBY** (seção 7, item "CIK atual"):
-CIK-por-ticker é um snapshot de hoje, não histórico — reorganizações
-societárias quebram isso silenciosamente. Não expandir `build_universe()`
-sem lidar com isso.
+**Taxa de extração do Item 7 — 50% era bloqueador, não detalhe de
+qualidade. Corrigido e remedido por setor antes de tocar na etapa 4.**
+
+Rodada 1 (10 10-Ks reais, `demo_edgar.py`, 2026-08-20): 5/10. A causa não
+era conteúdo variável — era o `BeautifulSoup.get_text("\n")` quebrando
+cabeçalho e título em linhas separadas por causa de tags inline entre os
+dois (WMT, GOOGL, AMZN, PG), mesmo sem quebra visual no documento original.
+Corrigido em `edgar._header_candidates()`: o sinal certo pra distinguir
+cabeçalho real de entrada de índice não é "título na mesma linha", é **o
+que vem depois do título** — índice tem número de página isolado logo em
+seguida, cabeçalho real tem prosa. Rodada 2 (mesmas 10 empresas): **9/10**,
+única falha JPM (estrutural, ver abaixo).
+
+**Rodada 3 — taxa por setor, 64 empresas em 11 setores (não agregada, por
+pedido explícito: 50% global podia ser 95% em tecnologia e 5% em bancos, e
+só a taxa agregada não mostra isso):**
+
+| Setor | Taxa | Amostra | Decisão |
+|---|---|---|---|
+| Technology | 100% (5/5) | ok | incluído |
+| Industrials | 100% (5/5) | ok | incluído |
+| Utilities | 100% (6/6) | ok | incluído |
+| Consumer Staples | 100% (4/4) | pequena | incluído |
+| Consumer Discretionary | 83% (5/6) | ok | incluído |
+| Telecommunications | 83% (5/6) | ok | incluído |
+| Health Care | 80% (4/5) | ok | incluído |
+| Basic Materials | 75% (3/4) | pequena | **incluído com ressalva** — remedir com amostra maior |
+| Real Estate | 67% (2/3) | pequena | **amostra insuficiente** — não decidir ainda |
+| Energy | 50% (1/2) | pequena | **amostra insuficiente** — não decidir ainda |
+| **Finance** | **50% (2/4)** | ok | **EXCLUÍDO por padrão** (`edgar.EXCLUDED_SECTORS`) |
+
+Total nos setores medidos com amostra adequada (exclui Real Estate/Energy
+por N pequeno): ~84% — perto do piso de 85%, mas a decisão setor-a-setor é
+o que importa, não a média.
+
+**Finance é o único caso com evidência forte o bastante pra excluir agora**:
+50% não é ruído de amostra pequena, é a mesma causa estrutural do JPM — MD&A
+incorporada por referência a um "Financial Review" fora da numeração de
+Item, convenção do setor bancário inteiro (relatório anual combinado), não
+um bug de parsing. Perseguir isso com mais regex geraria extração parcial
+*errada* (pior que ausência limpa). `edgar.build_universe()` exclui Finance
+por padrão; `exclude_sectors=frozenset()` liga de volta pra quem quiser
+remedir.
+
+**Achado adicional, não esperado**: boa parte dos "sem filings" originais
+não eram falha nenhuma — eram **emissores privados estrangeiros** (TSM, TM,
+NVS, HSBC, RY, SHEL, BHP, TTE, BUD, SONY, RIO, AEM, BN), que reportam sob
+20-F/6-K, nunca 10-K. É elegibilidade de escopo (só 10-K nesta v1), não
+qualidade de extração — `edgar.is_probable_foreign_filer()` detecta isso e
+não deve contar na taxa de extração medida.
+
+**Critério fixado agora, antes do backtest** (mesmo espírito do 5% da etapa
+3): setor com taxa abaixo de 85% **depois** da normalização, com amostra
+adequada (N≥5 nesta medição), sai do universo por design e é declarado como
+escopo excluído — não é tratado como falha a esconder. A taxa final por
+setor incluído entra no relatório do backtest. Real Estate e Energy ficam
+pendentes até uma amostra maior — não decidir com N=2/N=3.
+
+**Sobre XOM (achado da rodada 1, ainda não resolvido — risco estrutural, não
+de qualidade de extração)**: `resolve_cik("XOM")` não retorna nenhum 10-K
+porque o CIK atual do ticker é uma holding nova (reorganização societária
+recente, forma `8-K12B`), e o histórico de décadas está sob o CIK antigo da
+Exxon Mobil Corp. **É mais grave que o caso BBBY**: lá a identidade quebrava
+a atribuição de um sinal pontual; aqui ela apaga décadas de histórico de
+filings silenciosamente. A correção estrutural correta — ainda não
+implementada — é construir o universo por **CIK como chave primária**, não
+por ticker: se a entrada do pipeline for uma lista de CIKs em vez de
+símbolos, reorganizações societárias deixam de importar pra montagem do
+universo (`formerNames` no submissions ajuda a reconciliar casos
+individuais, mas trocar a chave é a solução real). Mesma conclusão a que a
+etapa 3 já tinha chegado por outro caminho (CIK > ticker pra identidade).
+Não expandir `build_universe()` pra produção sem isso.
 
 **Resultados do demo (baseline de regressão — se mudarem, algo quebrou):**
 
@@ -371,6 +432,14 @@ ajustando ruído.
 - Não embuta/redistribua o dicionário Loughran-McDonald no repositório — a
   licença exige uso acadêmico/pessoal; cada usuário baixa o próprio arquivo
   (ver seção 11).
+- Não inclua Finance no universo do backtest sem remedir a taxa de
+  extração primeiro — 50% medido tem causa estrutural conhecida (seção 4),
+  não é ruído de amostra.
+- Não decida incluir/excluir Real Estate ou Energy com a amostra atual
+  (N=2/N=3) — meça de novo com N≥5 antes de decidir (seção 4).
+- Não rode a etapa 4 com `build_universe()` chaveado por ticker sem pelo
+  menos registrar o risco do caso XOM (seção 4) — a correção estrutural
+  (universo por CIK) ainda não foi implementada.
 
 ## 10. Nota final
 
