@@ -7,4 +7,8 @@ __pycache__/
 **/.env
 **/data/*.json
 **/data/*.sqlite
+# dicionario Loughran-McDonald: licenca academica/pessoal, nunca commitar
+# (ver h0/lexicon_lm.py) - onde quer que o usuario salve o CSV.
+**/*LoughranMcDonald*
+**/data/*.csv
 .DS_Store

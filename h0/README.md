@@ -15,11 +15,12 @@ backtest primeiro, dashboard depois - e so se o backtest mostrar alguma coisa.
 |---|---|---|
 | `universe.py` | pronto | 7.194 simbolos NASDAQ/NYSE/AMEX com market cap e setor |
 | `extract.py` | pronto | extrai tickers, valida contra universo real, filtra falsos positivos |
-| `score.py` | pronto | classifica texto: fundamentos vs pressao de preco vs esforco |
+| `score.py` | pronto | classifica posts (fundamentos/pressao/esforco) + `score_filing()` p/ filings |
 | `prices.py` | pronto | preco de entrada + retorno forward 30/90/180d vs SPY, cache sqlite |
 | `registry.py` | pronto | existencia/deslistagem (Alpha Vantage) + CIK e filings (SEC EDGAR) - opcional |
+| `lexicon_lm.py` | pronto | carrega o dicionario Loughran-McDonald de um CSV local - opcional |
+| `edgar.py` | pronto | universo, lista de 10-Ks, download + extracao do Item 7 (MD&A) |
 | ingestao Reddit | **rejeitada permanentemente** | nao reenviar - ver CLAUDE.md secao 7 |
-| ingestao EDGAR (`edgar.py`) | pendente | etapa 4 - pesquisar lexico Loughran-McDonald antes de escrever |
 | backtest | pendente | etapa 4, com metodologia de limites (bounds) obrigatoria |
 
 ## Rodando
@@ -29,6 +30,7 @@ pip install -r requirements.txt
 ./scripts/fetch_universe.sh    # atualiza simbolos (rodar mensalmente)
 python3 -m h0.demo             # testes de sanidade do classificador
 python3 -m h0.demo_prices      # testes de sanidade do modulo de precos
+python3 -m h0.demo_edgar       # testes EDGAR - bate em rede real, precisa de H0_SEC_CONTACT
 ```
 
 ## Decisoes de design e o porque
@@ -86,6 +88,25 @@ problema.** Ambas as fontes sao opcionais: sem `ALPHAVANTAGE_API_KEY`/
 sem erro. `resolve_cik()` tambem da o CIK atual via SEC EDGAR - snapshot de
 hoje, nao historico (nao resolve reuso de ticker tipo BBBY sozinho).
 
+**Extracao do Item 7 (MD&A) e heuristica, taxa medida contra dado real, nao
+presumida.** `demo_edgar.py` roda contra 10 10-Ks reais (bate em rede) e
+mede: **5/10 (2026-08-20)** - AAPL, MSFT, KO, JNJ, HD funcionaram; JPM
+(MD&A incorporada por referencia, nao inline), WMT e GOOGL (formatacao de
+cabecalho sem titulo na mesma linha) falharam. Tres padroes de formatacao
+diferentes, nao um bug so - ver `edgar.py`. Achado lateral: `XOM` nao
+retornou nenhum 10-K porque o CIK atual do ticker e uma holding nova (a
+Exxon fez reorganizacao societaria recente), e o historico de decadas fica
+sob o CIK antigo - mesmo limite de "CIK e snapshot de hoje" que ja afeta
+BBBY, agora manifestado tambem na ingestao, nao so no preco.
+
+**Loughran-McDonald nao substitui `score.py` diretamente.** LM e lexico de
+*sentimento*; `score.py` mede fundamentos vs. pressao de preco, eixo que nao
+existe em filings. `score_filing()` mapeia diferente: especificidade
+(reaproveita `_FINANCIAL_NUM`) vs. vagueza (LM uncertainty + modais fracos).
+Sem `effort_score` - filing tem formato obrigatorio. **Licenca academica/
+pessoal**: o CSV do dicionario nunca e commitado, cada pessoa baixa o
+proprio em sraf.nd.edu e aponta `H0_LM_DICTIONARY_PATH`.
+
 ## Proximas etapas
 
 **Etapa 2 - ingestao do Reddit: rejeitada permanentemente (ago/2026).** Pedido
@@ -93,18 +114,15 @@ negado pela Reddit Data Team, rejeicao generica. **Nao reenviar** - a politica
 proibe multiplos pedidos pro mesmo caso de uso. Caminho morto.
 
 **Etapa 4 - backtest via SEC EDGAR** (plano substituido, nao mais sobre o
-Reddit). Com a etapa 2 morta, o plano vira: testar se linguagem de
-fundamentos vs. promocional nos **proprios filings da empresa** (10-K, 10-Q,
-8-K) prediz retorno - uma linha de pesquisa estabelecida (lexico
-Loughran-McDonald). `score.py`/`prices.py`/`registry.py` continuam validos;
-falta um `edgar.py` de ingestao - **pesquisar o lexico Loughran-McDonald e a
-API do EDGAR antes de escrever esse modulo**. Ver CLAUDE.md secao 7 para o
-detalhe completo, incluindo a metodologia de limites (bounds) obrigatoria:
-o backtest tem que reportar o resultado sob o limite otimista (descarta
-NO_DATA/DELISTED/UNRECOVERABLE) e o pessimista (DELISTED/UNRECOVERABLE como
--100%) - se o alfa so aparece no otimista, e artefato de sobrevivencia, nao
-sinal real. Critério fixado antes de rodar: se mais de 5% dos sinais cair em
-NO_DATA+DELISTED+UNRECOVERABLE, o backtest nao conclui nada.
+Reddit). Com a etapa 2 morta e a 2' (`edgar.py`) pronta, falta so o backtest
+em si: rodar `score_filing()` sobre o universo de `build_universe()` +
+`prices.py`/`registry.py` pra preco e existencia, medir alfa. **Metodologia
+de limites (bounds) obrigatoria**: reportar o resultado sob o limite
+otimista (descarta NO_DATA/DELISTED/UNRECOVERABLE) e o pessimista
+(DELISTED/UNRECOVERABLE como -100%) - se o alfa so aparece no otimista, e
+artefato de sobrevivencia, nao sinal real. Critério fixado antes de rodar: se
+mais de 5% dos sinais cair em NO_DATA+DELISTED+UNRECOVERABLE, o backtest nao
+conclui nada. Ver CLAUDE.md secoes 7 e 11 para o detalhe completo.
 
 ### Filtros que faltam implementar
 

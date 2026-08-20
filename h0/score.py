@@ -166,3 +166,68 @@ def score_post(title: str, body: str) -> PostScore:
         emoji_count=emojis,
         label=label,
     )
+
+
+# ---------------------------------------------------------------------------
+# score_filing() - etapa 2' (CLAUDE.md secao 11). Scorer separado, NAO um
+# parametro a mais de score_post().
+#
+# A hipotese revisada nao e a mesma pergunta com outra fonte: filings nao
+# tem linguagem de "short squeeze" pra pontuar como pressao de preco, e o
+# dicionario Loughran-McDonald (LM) e um lexico de SENTIMENTO
+# (negativo/positivo/incerteza), nao de fundamentos-vs-pressao. O
+# mapeamento e:
+#
+#   fundamentals_score -> especificidade: reaproveita _FINANCIAL_NUM (ja
+#     testado em score_post) - densidade de numeros financeiros concretos.
+#   pressure_score     -> vagueza: LM uncertainty + modais fracos
+#     (LMLexicon.vagueness) - o analogo honesto do hype num documento
+#     formal, onde ninguem escreve "to the moon".
+#   effort_score       -> REMOVIDO. Filing tem formato obrigatorio;
+#     extensao nao sinaliza esforco como um post de forum sinaliza.
+# ---------------------------------------------------------------------------
+
+W_VAGUENESS = -1.0  # simetrico por enquanto - chute fundamentado, nao calibrado (mesma ressalva de W_PRESSURE)
+
+
+@dataclass
+class FilingScore:
+    word_count: int
+    specificity_hits: int
+    vagueness_hits: int
+    specificity_score: float
+    vagueness_score: float
+    tone_score: float  # W_FUNDAMENTALS*specificity + W_VAGUENESS*vagueness - PROVISORIO, ver ressalva acima
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def score_filing(text: str, lexicon) -> FilingScore:
+    """Pontua um trecho de filing (ex.: Item 7 extraido por h0/edgar.py) em
+    especificidade vs. vagueza. `lexicon` e um LMLexicon (h0/lexicon_lm.py).
+
+    Os dois eixos ficam separados no retorno - `tone_score` e uma
+    combinacao de conveniencia, nao a decisao final (mesma regra do
+    scorer de posts: nao colapse os eixos antes do estagio final).
+    """
+    words = [w.lower() for w in _WORD.findall(text)]
+    wc = len(words)
+
+    specificity_hits = len(_FINANCIAL_NUM.findall(text))
+    vagueness_hits = sum(1 for w in words if w in lexicon.vagueness)
+
+    denom = max(wc, MIN_WORDS_FOR_DENSITY) / 100
+    specificity_score = specificity_hits / denom
+    vagueness_score = vagueness_hits / denom
+
+    tone_score = W_FUNDAMENTALS * specificity_score + W_VAGUENESS * vagueness_score
+
+    return FilingScore(
+        word_count=wc,
+        specificity_hits=specificity_hits,
+        vagueness_hits=vagueness_hits,
+        specificity_score=round(specificity_score, 2),
+        vagueness_score=round(vagueness_score, 2),
+        tone_score=round(tone_score, 2),
+    )

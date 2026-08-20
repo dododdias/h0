@@ -76,28 +76,84 @@ O projeto não começou de uma intuição. Começou da literatura acadêmica.
 **Conclusão operacional:** não pontuar *quanto* se fala, e sim *que tipo de coisa*
 se fala. r/wallstreetbets entra como **feature negativa**, não positiva.
 
-## 4. Estado atual — etapas 1 e 3 de 5 concluídas, etapa 2 morta, etapa 4 replanejada
+## 3b. A hipótese revisada (ago/2026)
+
+A tese original era sobre pesquisa amadora de terceiros no Reddit. Com o acesso
+à API negado e os dumps torrent proibidos pela Responsible Builder Policy, a
+fonte muda para documentos que a própria empresa arquiva na SEC.
+
+**Isso não é a mesma pergunta com outra fonte. A pergunta muda, e isso precisa
+estar explícito para não confundirmos os dois resultados.**
+
+| | Tese original (morta) | Tese revisada (ativa) |
+|---|---|---|
+| Fonte | posts de terceiros no Reddit | filings da própria empresa (EDGAR) |
+| Eixo positivo | ênfase em fundamentos | especificidade quantificada |
+| Eixo negativo | pressão de preço (squeeze, gamma) | vagueza, hedging, linguagem promocional |
+| Data do evento | data do post (aproximada) | data de aceitação do filing (exata) |
+| Identidade | ticker (ambíguo, reciclável) | CIK (único, permanente) |
+
+Formulação: **linguagem específica e quantificada em filings periódicos prediz
+retorno anormal subsequente; linguagem vaga e hedged prediz o contrário.**
+
+### Custo intelectual, declarado
+
+Este é terreno mais pisado que o do Reddit. Loughran & McDonald (*Journal of
+Finance*, 2011, "When is a Liability not a Liability?") é o paper fundador da
+análise textual em finanças e já documentou relação entre tom em 10-K e
+retornos. **O resultado provável é replicar um efeito conhecido e pequeno, não
+descobrir um novo.** Isso continua sendo valioso: validar o pipeline contra um
+resultado estabelecido é o teste mais forte que ele pode passar. Mas não
+devemos apresentar uma replicação como descoberta.
+
+### Ganho metodológico
+
+O problema de survivorship bias da etapa 3 encolhe substancialmente. O EDGAR
+mantém filings de empresas falidas permanentemente, então `UNRECOVERABLE` deixa
+de ser um buraco cego e passa a ser um caso com data de morte estimável (data do
+último filing). A tabela 3/14 da Alpha Vantage continua valendo para preço, mas
+não para existência.
+
+## 4. Estado atual — etapas 1, 3 e 2' de 5 concluídas, etapa 2 (Reddit) morta
 
 ```
 h0/
 ├── universe.py       PRONTO  7.194 símbolos NASDAQ/NYSE/AMEX + market cap + setor
 ├── extract.py        PRONTO  extração de tickers com validação e blacklist
-├── score.py          PRONTO  scorer fundamentos vs pressão vs esforço
-├── prices.py          PRONTO  preço de entrada + retorno forward 30/90/180d vs SPY, cache sqlite
-├── registry.py        PRONTO  existência/deslistagem (Alpha Vantage) + CIK e filings (SEC EDGAR)
+├── score.py          PRONTO  scorer de posts (fundamentos/pressão/esforço) +
+│                              score_filing() de filings (especificidade/vagueza)
+├── prices.py         PRONTO  preço de entrada + retorno forward 30/90/180d vs SPY, cache sqlite
+├── registry.py       PRONTO  existência/deslistagem (Alpha Vantage) + CIK e filings (SEC EDGAR)
+├── lexicon_lm.py      PRONTO  carregador do dicionário Loughran-McDonald (CSV local, não versionado)
+├── edgar.py            PRONTO  universo, lista de 10-Ks, download + extração do Item 7 (MD&A)
 ├── demo.py            PRONTO  testes de sanidade do classificador
 ├── demo_prices.py     PRONTO  testes de sanidade de preço/registro (9 casos)
+├── demo_edgar.py       PRONTO  testes de sanidade EDGAR (bate em rede real - ver abaixo)
 ├── scripts/
 │   └── fetch_universe.sh  baixa os símbolos (rodar mensalmente)
 └── data/*.json, *.sqlite  gerado/cacheado, fora do git
 ```
 
-Rodar: `./scripts/fetch_universe.sh && python3 -m h0.demo && python3 -m h0.demo_prices`
+Rodar: `./scripts/fetch_universe.sh && python3 -m h0.demo && python3 -m h0.demo_prices && python3 -m h0.demo_edgar`
 
-**Variáveis de ambiente opcionais** (`registry.py` degrada graciosamente sem
-elas, sem erro): `ALPHAVANTAGE_API_KEY` (registro de deslistagens),
-`H0_SEC_CONTACT` (seu e-mail, exigido pela SEC como User-Agent identificável
-para `resolve_cik()`/`filing_history()`).
+**Variáveis de ambiente opcionais** (tudo degrada graciosamente sem elas, sem
+erro): `ALPHAVANTAGE_API_KEY` (registro de deslistagens), `H0_SEC_CONTACT`
+(seu e-mail, exigido pela SEC como User-Agent identificável — usado por
+`resolve_cik()`, `filing_history()` e **todo o `edgar.py`**),
+`H0_LM_DICTIONARY_PATH` (caminho local do CSV Loughran-McDonald — sem isso
+`score_filing()` não tem eixo de vagueza; ver seção 11).
+
+**Taxa de extração do Item 7, medida contra 10 10-Ks reais (`demo_edgar.py`,
+2026-08-20): 5/10 (50%).** AAPL, MSFT, KO, JNJ, HD funcionaram; JPM, WMT,
+GOOGL, AMZN, PG falharam — três padrões de formatação distintos, não um bug
+só (detalhe em `edgar.py`). Achado lateral relevante: `XOM` não retornou
+nenhum 10-K via `resolve_cik()` — o CIK atual do ticker é uma holding nova
+(reorganização societária recente, forma `8-K12B`), e o histórico de 10-K de
+décadas está sob o CIK antigo da Exxon Mobil Corp. **É outra manifestação
+real do mesmo limite já documentado pra BBBY** (seção 7, item "CIK atual"):
+CIK-por-ticker é um snapshot de hoje, não histórico — reorganizações
+societárias quebram isso silenciosamente. Não expandir `build_universe()`
+sem lidar com isso.
 
 **Resultados do demo (baseline de regressão — se mudarem, algo quebrou):**
 
@@ -308,8 +364,13 @@ ajustando ruído.
 - Não rode o backtest da etapa 4 sem reportar os dois limites (bounds); não
   declare um número único de alfa se a fração NO_DATA+DELISTED+UNRECOVERABLE
   passar de 5% (ver seção 7).
-- Não escreva `edgar.py` sem antes pesquisar o léxico Loughran-McDonald e a
-  estrutura real da API do EDGAR (ver seção 7, etapa 4).
+- Não use a data de período fiscal como data de evento em filings — use a
+  data de aceitação (`acceptanceDateTime`). Ver seção 11, armadilha crítica.
+- Não trate uma replicação do efeito de Loughran-McDonald 2011 como
+  descoberta nova (ver seção 3b).
+- Não embuta/redistribua o dicionário Loughran-McDonald no repositório — a
+  licença exige uso acadêmico/pessoal; cada usuário baixa o próprio arquivo
+  (ver seção 11).
 
 ## 10. Nota final
 
@@ -318,3 +379,112 @@ mostre alfa, isso não implica que a estratégia funcione fora da amostra. Siste
 com edge estatístico real erram na maioria das vezes, e qualquer aplicação
 eventual disto pertenceria a uma posição pequena ao lado de um núcleo indexado —
 nunca a uma realocação de portfólio.
+
+## 11. Etapa 2' — ingestão via SEC EDGAR
+
+### Léxico: Loughran-McDonald
+
+Fonte oficial: https://sraf.nd.edu/loughranmcdonald-master-dictionary/
+
+**Licença: gratuito para uso em pesquisa acadêmica; uso comercial exige
+licença** via loughranmcdonald@gmail.com. Este projeto é pessoal e
+não-comercial (ver seção 1), o que se enquadra — mas isso reforça que o
+projeto não pode ser monetizado sem antes resolver o licenciamento. **Não
+embuta o CSV do dicionário no repositório** — cada pessoa baixa o próprio
+arquivo do site oficial; `h0/lexicon_lm.py` carrega de um caminho local
+(`H0_LM_DICTIONARY_PATH`), nunca de uma cópia versionada.
+
+Categorias e tamanhos aproximados: negative (2.355), positive (354),
+uncertainty (297), litigious (903), constraining (184), superfluous (56),
+interesting (68), modais fortes/moderados/fracos. Cada célula do CSV traz o
+ano em que a palavra entrou na categoria (0 = não pertence; um valor negativo
+indica o ano em que foi removida — não conta como membro atual).
+
+**LM não substitui `score.py` diretamente.** LM é léxico de *sentimento*
+(negativo/positivo/incerteza); `score.py` mede fundamentos vs. pressão de
+preço, eixo que não existe em filings. O mapeamento correto, implementado em
+`score_filing()`:
+
+- `fundamentals_score` → **especificidade**: densidade de números
+  financeiros, métricas nomeadas, valores absolutos. Reaproveita
+  `_FINANCIAL_NUM` de `score.py`, que já funciona.
+- `pressure_score` → **vagueza**: LM `uncertainty` + modais fracos. É o
+  análogo honesto do hype num documento formal.
+- `effort_score` → **removido**. Filing tem formato obrigatório; extensão e
+  estrutura não sinalizam esforço como num post de fórum.
+
+Atenção à assimetria do LM: 2.355 negativas contra 354 positivas. Normalizar
+por tamanho de categoria, não comparar contagens brutas.
+
+### API do EDGAR
+
+Sem autenticação e sem API key. Domínio público.
+
+**User-Agent obrigatório.** Requisição sem ele retorna 403. Formato: nome ou
+projeto + e-mail de contato. Usar a variável `H0_SEC_CONTACT` que já existe
+em `registry.py`.
+
+**Rate limit: 10 requisições por segundo por IP**, válido em todos os
+domínios do EDGAR (data.sec.gov, efts.sec.gov, www.sec.gov). Usar delay de
+**0,12s** — tentar acertar exatamente 0,1s encosta na fronteira e gera 429.
+Exceder pode resultar em bloqueio temporário do IP. Compartilhar o mesmo
+limitador entre `registry.py` e `edgar.py` — os dois batem nos mesmos
+domínios.
+
+**Ordem obrigatória de chamadas:** ticker → CIK → submissions → documento.
+Pular direto para XBRL sem checar o registro de submissions é a causa mais
+comum de resultado vazio inexplicável.
+
+Endpoints:
+- `https://www.sec.gov/files/company_tickers.json` → mapa ticker→CIK
+- `https://data.sec.gov/submissions/CIK{cik_10_digitos}.json` → histórico completo
+- `https://www.sec.gov/Archives/edgar/data/{cik}/{accession_sem_hifens}/{primaryDocument}`
+- `https://efts.sec.gov/LATEST/search-index?q=...&forms=10-K&startdt=&enddt=` → full-text
+
+CIK é zero-padded para 10 dígitos na URL de submissions, sem padding no
+Archives. Não adivinhar o nome do documento primário se ele não vier nos
+metadados.
+
+### ARMADILHA CRÍTICA — look-ahead bias
+
+**Usar a data de aceitação do filing (`acceptanceDateTime`), nunca a data de
+fim do período fiscal (`reportDate`).**
+
+Um 10-K do exercício encerrado em dez/2023 pode ser aceito em fev/2024. Usar
+dezembro como data de entrada significa negociar com informação que ainda não
+era pública — look-ahead bias, e ele infla o resultado de forma que passa
+despercebida.
+
+Esta é a versão EDGAR do erro que a seção 6 documenta para os léxicos: parece
+detalhe, contamina tudo.
+
+### Escopo inicial — deliberadamente estreito
+
+- Formulário: **10-K apenas** (não 10-Q, não 8-K)
+- Seção: **MD&A, Item 7** (não o documento inteiro)
+- Universo: **~200 empresas**, 2015–2023. `build_universe()` usa as maiores
+  por market cap em `universe.py` **hoje** como proxy — não é composição
+  histórica do S&P 500 num ponto no tempo (isso exigiria uma fonte separada
+  de composição de índice por data). Documentar essa limitação: uma empresa
+  que era grande em 2015 e encolheu/faliu desde então pode não entrar no
+  universo, o que reintroduz uma forma de viés de seleção parente do
+  survivorship bias da etapa 3.
+- Justificativa: grande o bastante para significância estatística, pequeno o
+  bastante para rodar em horas. Expandir depois é trivial; descobrir um bug
+  de parsing depois de 40 mil documentos, não.
+
+Extrair Item 7 de HTML de 10-K é notoriamente irregular entre empresas e
+anos. **Validar a extração manualmente em ~10 filings antes de rodar em
+lote**, e registrar a taxa de falha de extração como métrica de qualidade —
+se a falha for alta e não aleatória (concentrada em empresas menores ou anos
+antigos, por exemplo), isso é viés de seleção novo, primo do survivorship.
+Reportar como se reportou a tabela 3/14 da etapa 3.
+
+### Não faça
+
+- Não use o documento 10-K inteiro na v1 — boilerplate legal domina a
+  contagem e afoga o sinal.
+- Não compare contagens brutas entre categorias LM sem normalizar.
+- Não use data de período como data de evento (ver armadilha crítica).
+- Não expanda o universo antes de a taxa de extração do Item 7 estar medida.
+- Não trate replicação de LM 2011 como descoberta nova.

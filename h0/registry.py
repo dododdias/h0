@@ -53,6 +53,7 @@ e filing_history() nao exigem chave, mas exigem um User-Agent identificavel
 import json
 import os
 import sqlite3
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -60,6 +61,28 @@ import requests
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 DB_PATH = os.path.join(DATA_DIR, "registry_cache.sqlite")
+
+# ---------------------------------------------------------------------------
+# Limitador de taxa compartilhado para *.sec.gov (data.sec.gov, www.sec.gov,
+# efts.sec.gov contam pro mesmo limite de 10 req/s por IP). h0/edgar.py usa
+# esta mesma funcao pros proprios domains do EDGAR, pra nao estourar o limite
+# fazendo os dois modulos baterem na SEC ao mesmo tempo sem coordenacao.
+# 0.12s em vez de 0.1s exato - a fronteira gera 429 de vez em quando.
+# ---------------------------------------------------------------------------
+_SEC_MIN_INTERVAL = 0.12
+_last_sec_request = 0.0
+
+
+def sec_get(url: str, **kwargs) -> requests.Response:
+    """Wrapper de requests.get() com throttle pra qualquer dominio *.sec.gov.
+    Usar SEMPRE em vez de requests.get() direto pra chamadas na SEC."""
+    global _last_sec_request
+    wait = _SEC_MIN_INTERVAL - (time.monotonic() - _last_sec_request)
+    if wait > 0:
+        time.sleep(wait)
+    resp = requests.get(url, **kwargs)
+    _last_sec_request = time.monotonic()
+    return resp
 
 # --- Alpha Vantage ----------------------------------------------------------
 ALPHAVANTAGE_API_KEY_ENV = "ALPHAVANTAGE_API_KEY"
@@ -123,6 +146,13 @@ def _conn() -> sqlite3.Connection:
             fetched_at TEXT NOT NULL
         )"""
     )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS submissions_cache (
+            cik INTEGER PRIMARY KEY,
+            payload TEXT NOT NULL,
+            fetched_at TEXT NOT NULL
+        )"""
+    )
     return conn
 
 
@@ -136,6 +166,7 @@ def invalidate(source: str | None = None) -> None:
         if source in (None, "sec"):
             conn.execute("DELETE FROM cik_map")
             conn.execute("DELETE FROM filing_history")
+            conn.execute("DELETE FROM submissions_cache")
             conn.execute("DELETE FROM fetch_meta WHERE source = 'sec'")
         conn.commit()
     finally:
@@ -260,7 +291,7 @@ def _refresh_cik_map(ttl_days: int = SEC_TICKERS_TTL_DAYS, force: bool = False) 
         if not force and _fresh(conn, "sec", ttl_days):
             return True
 
-        resp = requests.get(
+        resp = sec_get(
             SEC_TICKERS_URL,
             headers={"User-Agent": f"h0-research personal non-commercial ({contact})"},
             timeout=30,
@@ -365,14 +396,9 @@ def filing_history(symbol: str) -> FilingRecord | None:
         if row and datetime.fromisoformat(row[2]) > datetime.now() - timedelta(days=FILING_HISTORY_TTL_DAYS):
             return FilingRecord(match.cik, date.fromisoformat(row[0]), date.fromisoformat(row[1]))
 
-        resp = requests.get(
-            SEC_SUBMISSIONS_URL.format(cik=match.cik),
-            headers={"User-Agent": f"h0-research personal non-commercial ({contact})"},
-            timeout=30,
-        )
-        if resp.status_code != 200:
+        data = _fetch_submissions(match.cik, contact)
+        if data is None:
             return None
-        data = resp.json()
 
         recent_dates = data.get("filings", {}).get("recent", {}).get("filingDate", [])
         if not recent_dates:
@@ -393,3 +419,87 @@ def filing_history(symbol: str) -> FilingRecord | None:
         return FilingRecord(match.cik, first, last)
     finally:
         conn.close()
+
+
+def _fetch_submissions(cik: int, contact: str, ttl_days: int = FILING_HISTORY_TTL_DAYS, force: bool = False) -> dict | None:
+    """Busca (com cache) o payload bruto de submissions.json pra um CIK.
+    Compartilhado entre filing_history() e h0/edgar.py's recent_filings() -
+    evita duas buscas separadas pro mesmo CIK.
+    """
+    conn = _conn()
+    try:
+        row = conn.execute(
+            "SELECT payload, fetched_at FROM submissions_cache WHERE cik = ?", (cik,)
+        ).fetchone()
+        if row and not force and datetime.fromisoformat(row[1]) > datetime.now() - timedelta(days=ttl_days):
+            return json.loads(row[0])
+
+        resp = sec_get(
+            SEC_SUBMISSIONS_URL.format(cik=cik),
+            headers={"User-Agent": f"h0-research personal non-commercial ({contact})"},
+            timeout=30,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        conn.execute(
+            "INSERT OR REPLACE INTO submissions_cache VALUES (?, ?, ?)",
+            (cik, json.dumps(data), datetime.now().isoformat()),
+        )
+        conn.commit()
+        return data
+    finally:
+        conn.close()
+
+
+@dataclass
+class FilingMeta:
+    cik: int
+    form: str
+    accession_number: str
+    primary_document: str
+    filing_date: date
+    # instante de aceitacao - o campo certo pra data de evento (ver CLAUDE.md
+    # secao 11, "armadilha critica"). None nos raros casos em que o EDGAR nao
+    # devolve o campo.
+    acceptance_datetime: datetime | None
+    report_date: date | None  # fim do periodo fiscal - NAO USAR como data de evento
+
+
+def recent_filings(symbol: str, form: str | None = None) -> list[FilingMeta]:
+    """Filings recentes (ate ~1000 mais recentes, ver NOTA 2 de
+    filing_history) do registrante atual do ticker, opcionalmente filtrados
+    por tipo de formulario (ex.: form="10-K"). Lista vazia se H0_SEC_CONTACT
+    nao configurada, CIK nao resolver, ou a busca falhar - nunca levanta
+    excecao.
+    """
+    contact = os.environ.get(SEC_CONTACT_ENV)
+    if not contact:
+        return []
+    match = resolve_cik(symbol)
+    if not match:
+        return []
+    data = _fetch_submissions(match.cik, contact)
+    if not data:
+        return []
+
+    recent = data.get("filings", {}).get("recent", {})
+    forms = recent.get("form", [])
+    out = []
+    for i, f in enumerate(forms):
+        if form and f != form:
+            continue
+        acc = recent.get("acceptanceDateTime", [None] * len(forms))[i]
+        rpt = recent.get("reportDate", [None] * len(forms))[i]
+        out.append(
+            FilingMeta(
+                cik=match.cik,
+                form=f,
+                accession_number=recent["accessionNumber"][i],
+                primary_document=recent["primaryDocument"][i],
+                filing_date=date.fromisoformat(recent["filingDate"][i]),
+                acceptance_datetime=datetime.fromisoformat(acc) if acc else None,
+                report_date=date.fromisoformat(rpt) if rpt else None,
+            )
+        )
+    return out
